@@ -4,6 +4,21 @@
 
 # GLFW 3.4 for Go
 
+> **This is the ushineko fork**, used by [hayami](https://github.com/ushineko/hayami)
+> through a `replace` in its `go.mod`. It is `v3.4/glfw` at upstream's
+> `v3.4/glfw/v0.1.0-pre.2` with one change, on the branch `ushineko/fork-1`
+> and tagged `v3.4/glfw/v0.1.0-ushineko.N`:
+>
+> - **A window docked to a screen edge on Wayland.**
+>   `GLFW_WAYLAND_LAYER_SHELL=EDGE:ZONE[:TOP[:OUTPUT]]`, set before the window
+>   is made, makes the first window shown a `zwlr_layer_surface_v1` on the top
+>   layer: anchored to the top corner of `left` or `right`, reserving `ZONE`
+>   units down that edge of its screen for maximized windows to stay out of,
+>   `TOP` units below the top of the area other surfaces leave, on the output
+>   named `OUTPUT` (the compositor's choice when it is empty). It needs
+>   layer-shell version 5. Without the variable, or on a compositor without
+>   layer-shell, nothing changes.
+
 ## Installation
 
 * GLFW C library source is included and built automatically as part of the Go package. But you need to make sure you have dependencies of GLFW:
