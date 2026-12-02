@@ -53,6 +53,7 @@
 #include "xdg-activation-v1-client-protocol.h"
 #include "idle-inhibit-unstable-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
+#include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
 #define GLFW_BORDER_SIZE    4
 #define GLFW_CAPTION_HEIGHT 24
@@ -986,8 +987,214 @@ static GLFWbool createXdgShellObjects(_GLFWwindow* window)
     return GLFW_TRUE;
 }
 
+//////////////////////////////////////////////////////////////////////////
+//////     ushineko: a window docked to a screen edge (layer shell)  //////
+//////////////////////////////////////////////////////////////////////////
+//
+// GLFW_WAYLAND_LAYER_SHELL=EDGE:ZONE[:TOP[:OUTPUT]] makes the first window
+// shown a zwlr_layer_surface_v1 on the top layer, anchored to the top corner
+// of EDGE (left or right), reserving ZONE surface units down that edge of
+// its screen, TOP units below the top of the area other surfaces leave, on
+// the output named OUTPUT (the compositor's choice when empty or absent).
+//
+// The window stays a layer surface for its life. Hiding it unmaps it, which
+// gives its reservation back, as hiding any window takes it off the screen;
+// showing it makes the layer surface again. When its screen goes, it is made
+// again on the compositor's choice, and back on OUTPUT when that screen
+// returns. Every other window is an ordinary toplevel.
+
+static GLFWbool readLayerRequest(_GLFWwindow* window)
+{
+    const char* request = getenv("GLFW_WAYLAND_LAYER_SHELL");
+    if (!request || !*request)
+        return GLFW_FALSE;
+
+    if (strncmp(request, "left:", 5) == 0)
+        window->wl.layer.edge = ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
+    else if (strncmp(request, "right:", 6) == 0)
+        window->wl.layer.edge = ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
+    else
+    {
+        _glfwInputError(GLFW_PLATFORM_ERROR,
+                        "Wayland: GLFW_WAYLAND_LAYER_SHELL names no edge: %s",
+                        request);
+        return GLFW_FALSE;
+    }
+
+    const char* field = strchr(request, ':') + 1;
+    window->wl.layer.zone = _glfw_max(atoi(field), 0);
+    window->wl.layer.top = 0;
+    window->wl.layer.output[0] = '\0';
+
+    field = strchr(field, ':');
+    if (field)
+    {
+        window->wl.layer.top = _glfw_max(atoi(field + 1), 0);
+        field = strchr(field + 1, ':');
+        if (field)
+        {
+            strncpy(window->wl.layer.output, field + 1,
+                    sizeof(window->wl.layer.output) - 1);
+            window->wl.layer.output[sizeof(window->wl.layer.output) - 1] = '\0';
+        }
+    }
+
+    return GLFW_TRUE;
+}
+
+static struct wl_output* findLayerOutput(const char* name)
+{
+    if (!*name)
+        return NULL;
+
+    for (int i = 0; i < _glfw.monitorCount; i++)
+    {
+        if (strcmp(_glfw.monitors[i]->name, name) == 0)
+            return _glfw.monitors[i]->wl.output;
+    }
+
+    return NULL;
+}
+
+static void makeLayerSurface(_GLFWwindow* window, struct wl_output* output);
+
+static void layerSurfaceHandleConfigure(void* userData,
+                                        struct zwlr_layer_surface_v1* surface,
+                                        uint32_t serial,
+                                        uint32_t width,
+                                        uint32_t height)
+{
+    _GLFWwindow* window = userData;
+
+    zwlr_layer_surface_v1_ack_configure(surface, serial);
+
+    const int w = width ? (int) width : window->wl.width;
+    const int h = height ? (int) height : window->wl.height;
+    if (resizeWindow(window, w, h))
+    {
+        _glfwInputWindowSize(window, window->wl.width, window->wl.height);
+        if (window->wl.visible)
+            _glfwInputWindowDamage(window);
+    }
+
+    if (!window->wl.visible)
+    {
+        window->wl.visible = GLFW_TRUE;
+        _glfwInputWindowDamage(window);
+    }
+}
+
+// dropLayerSurface unmaps the surface and takes its role object away, so a
+// new layer surface can be made for it.
+static void dropLayerSurface(_GLFWwindow* window)
+{
+    if (!window->wl.layer.surface)
+        return;
+
+    zwlr_layer_surface_v1_destroy(window->wl.layer.surface);
+    window->wl.layer.surface = NULL;
+    window->wl.layer.on = NULL;
+    window->wl.visible = GLFW_FALSE;
+
+    wl_surface_attach(window->wl.surface, NULL, 0, 0);
+    wl_surface_commit(window->wl.surface);
+}
+
+// The compositor closes a layer surface when its screen goes. The window is
+// not closed: it docks on the compositor's choice of the screens left.
+static void layerSurfaceHandleClosed(void* userData,
+                                     struct zwlr_layer_surface_v1* surface)
+{
+    _GLFWwindow* window = userData;
+
+    dropLayerSurface(window);
+    makeLayerSurface(window, NULL);
+}
+
+static const struct zwlr_layer_surface_v1_listener layerSurfaceListener =
+{
+    layerSurfaceHandleConfigure,
+    layerSurfaceHandleClosed
+};
+
+static void makeLayerSurface(_GLFWwindow* window, struct wl_output* output)
+{
+    window->wl.layer.surface =
+        zwlr_layer_shell_v1_get_layer_surface(_glfw.wl.layerShell,
+                                              window->wl.surface,
+                                              output,
+                                              ZWLR_LAYER_SHELL_V1_LAYER_TOP,
+                                              window->wl.appId ? window->wl.appId : "glfw");
+    window->wl.layer.on = output;
+
+    zwlr_layer_surface_v1_add_listener(window->wl.layer.surface,
+                                       &layerSurfaceListener,
+                                       window);
+    zwlr_layer_surface_v1_set_anchor(window->wl.layer.surface,
+                                     ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
+                                     window->wl.layer.edge);
+    zwlr_layer_surface_v1_set_size(window->wl.layer.surface,
+                                   window->wl.width, window->wl.height);
+    zwlr_layer_surface_v1_set_exclusive_zone(window->wl.layer.surface,
+                                             window->wl.layer.zone);
+    zwlr_layer_surface_v1_set_exclusive_edge(window->wl.layer.surface,
+                                             window->wl.layer.edge);
+    zwlr_layer_surface_v1_set_margin(window->wl.layer.surface,
+                                     window->wl.layer.top, 0, 0, 0);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(window->wl.layer.surface,
+        ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
+
+    wl_surface_commit(window->wl.surface);
+    wl_display_roundtrip(_glfw.wl.display);
+}
+
+static GLFWbool createLayerSurface(_GLFWwindow* window)
+{
+    if (!_glfw.wl.layerShell)
+        return GLFW_FALSE;
+
+    if (_glfw.wl.layerWindow && _glfw.wl.layerWindow != window)
+        return GLFW_FALSE;
+
+    if (!_glfw.wl.layerWindow)
+    {
+        if (!readLayerRequest(window))
+            return GLFW_FALSE;
+        _glfw.wl.layerWindow = window;
+    }
+
+    makeLayerSurface(window, findLayerOutput(window->wl.layer.output));
+    return GLFW_TRUE;
+}
+
+static void destroyLayerSurface(_GLFWwindow* window)
+{
+    if (window->wl.layer.surface)
+        zwlr_layer_surface_v1_destroy(window->wl.layer.surface);
+
+    window->wl.layer.surface = NULL;
+    window->wl.layer.on = NULL;
+}
+
+void _glfwLayerOutputConnectedWayland(_GLFWmonitor* monitor)
+{
+    _GLFWwindow* window = _glfw.wl.layerWindow;
+    if (!window || !window->wl.layer.surface || !window->wl.layer.output[0])
+        return;
+    if (strcmp(monitor->name, window->wl.layer.output) != 0)
+        return;
+    if (window->wl.layer.on == monitor->wl.output)
+        return;
+
+    dropLayerSurface(window);
+    makeLayerSurface(window, monitor->wl.output);
+}
+
 static GLFWbool createShellObjects(_GLFWwindow* window)
 {
+    if (createLayerSurface(window))
+        return GLFW_TRUE;
+
     if (_glfw.wl.libdecor.context)
     {
         if (createLibdecorFrame(window))
@@ -999,6 +1206,7 @@ static GLFWbool createShellObjects(_GLFWwindow* window)
 
 static void destroyShellObjects(_GLFWwindow* window)
 {
+    destroyLayerSurface(window);
     destroyFallbackDecorations(window);
 
     if (window->wl.libdecor.frame)
@@ -2205,6 +2413,9 @@ void _glfwDestroyWindowWayland(_GLFWwindow* window)
 
     destroyShellObjects(window);
 
+    if (_glfw.wl.layerWindow == window)
+        _glfw.wl.layerWindow = NULL;
+
     if (window->wl.fallback.buffer)
         wl_buffer_destroy(window->wl.fallback.buffer);
 
@@ -2268,6 +2479,15 @@ void _glfwSetWindowSizeWayland(_GLFWwindow* window, int width, int height)
     {
         if (!resizeWindow(window, width, height))
             return;
+
+        // ushineko: a docked window asks for its new size; the next frame
+        // commits it
+        if (window->wl.layer.surface)
+        {
+            zwlr_layer_surface_v1_set_size(window->wl.layer.surface,
+                                           window->wl.width,
+                                           window->wl.height);
+        }
 
         if (window->wl.libdecor.frame)
         {
@@ -2424,7 +2644,10 @@ void _glfwMaximizeWindowWayland(_GLFWwindow* window)
 
 void _glfwShowWindowWayland(_GLFWwindow* window)
 {
-    if (!window->wl.libdecor.frame && !window->wl.xdg.toplevel)
+    // ushineko: a hidden docked window has no layer surface; showing it makes
+    // one again (createShellObjects)
+    if (!window->wl.libdecor.frame && !window->wl.xdg.toplevel &&
+        !window->wl.layer.surface)
     {
         // NOTE: The XDG surface and role are created here so command-line applications
         //       with off-screen windows do not appear in for example the Unity dock

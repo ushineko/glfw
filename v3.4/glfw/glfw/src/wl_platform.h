@@ -380,6 +380,17 @@ typedef struct _GLFWwindowWayland
         uint32_t                decorationMode;
     } xdg;
 
+    // ushineko: the window docked to a screen edge as a layer surface, when
+    // GLFW_WAYLAND_LAYER_SHELL asks for it (see wl_window.c)
+    struct {
+        struct zwlr_layer_surface_v1* surface;
+        struct wl_output*       on;
+        uint32_t                edge;
+        int                     zone;
+        int                     top;
+        char                    output[128];
+    } layer;
+
     struct {
         struct libdecor_frame*  frame;
     } libdecor;
@@ -430,6 +441,8 @@ typedef struct _GLFWlibraryWayland
     struct wl_data_device_manager*          dataDeviceManager;
     struct wl_data_device*      dataDevice;
     struct xdg_wm_base*         wmBase;
+    struct zwlr_layer_shell_v1* layerShell;
+    _GLFWwindow*                layerWindow;
     struct zxdg_decoration_manager_v1*      decorationManager;
     struct wp_viewporter*       viewporter;
     struct zwp_relative_pointer_manager_v1* relativePointerManager;
@@ -684,6 +697,7 @@ GLFWbool _glfwGetGammaRampWayland(_GLFWmonitor* monitor, GLFWgammaramp* ramp);
 void _glfwSetGammaRampWayland(_GLFWmonitor* monitor, const GLFWgammaramp* ramp);
 
 void _glfwAddOutputWayland(uint32_t name, uint32_t version);
+void _glfwLayerOutputConnectedWayland(_GLFWmonitor* monitor);
 void _glfwUpdateBufferScaleFromOutputsWayland(_GLFWwindow* window);
 
 void _glfwAddSeatListenerWayland(struct wl_seat* seat);

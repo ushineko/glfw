@@ -104,6 +104,9 @@ static void outputHandleDone(void* userData, struct wl_output* output)
     }
 
     _glfwInputMonitor(monitor, GLFW_CONNECTED, _GLFW_INSERT_LAST);
+
+    // ushineko: a docked window goes back to the screen it asked for
+    _glfwLayerOutputConnectedWayland(monitor);
 }
 
 static void outputHandleScale(void* userData,
