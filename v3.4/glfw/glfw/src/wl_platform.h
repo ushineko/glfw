@@ -389,6 +389,8 @@ typedef struct _GLFWwindowWayland
         int                     zone;
         GLFWbool                follow;
         int                     gap;
+        GLFWbool                lost;
+        int                     tries;
         char                    output[128];
     } layer;
 

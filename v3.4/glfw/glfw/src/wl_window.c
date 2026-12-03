@@ -1008,7 +1008,8 @@ static GLFWbool createXdgShellObjects(_GLFWwindow* window)
 // gives its reservation back, as hiding any window takes it off the screen;
 // showing it makes the layer surface again. When its screen goes, it is made
 // again on the compositor's choice, and back on OUTPUT when that screen
-// returns. Every other window is an ordinary toplevel.
+// returns. With no screen left it waits for one. Every other window is an
+// ordinary toplevel.
 
 static GLFWbool readLayerRequest(_GLFWwindow* window)
 {
@@ -1068,7 +1069,9 @@ static struct wl_output* findLayerOutput(const char* name)
     return NULL;
 }
 
-static void makeLayerSurface(_GLFWwindow* window, struct wl_output* output);
+// How many surfaces the compositor may close in a row, without configuring
+// one, before no more are made until a screen is connected
+#define LAYER_TRIES 8
 
 static GLFWbool layerAcross(_GLFWwindow* window)
 {
@@ -1098,6 +1101,7 @@ static void layerSurfaceHandleConfigure(void* userData,
 {
     _GLFWwindow* window = userData;
 
+    window->wl.layer.tries = 0;
     zwlr_layer_surface_v1_ack_configure(surface, serial);
 
     const int w = width ? (int) width : window->wl.width;
@@ -1135,13 +1139,18 @@ static void dropLayerSurface(_GLFWwindow* window)
 
 // The compositor closes a layer surface when its screen goes. The window is
 // not closed: it docks on the compositor's choice of the screens left.
+//
+// The next surface is made by the event loop (remakeLayerSurface) and not
+// here. Making one waits for the compositor, which dispatches its events, so a
+// compositor that closed each surface as it was made ran this handler inside
+// itself until the stack was gone.
 static void layerSurfaceHandleClosed(void* userData,
                                      struct zwlr_layer_surface_v1* surface)
 {
     _GLFWwindow* window = userData;
 
     dropLayerSurface(window);
-    makeLayerSurface(window, NULL);
+    window->wl.layer.lost = GLFW_TRUE;
 }
 
 static const struct zwlr_layer_surface_v1_listener layerSurfaceListener =
@@ -1152,6 +1161,7 @@ static const struct zwlr_layer_surface_v1_listener layerSurfaceListener =
 
 static void makeLayerSurface(_GLFWwindow* window, struct wl_output* output)
 {
+    window->wl.layer.lost = GLFW_FALSE;
     window->wl.layer.surface =
         zwlr_layer_shell_v1_get_layer_surface(_glfw.wl.layerShell,
                                               window->wl.surface,
@@ -1209,12 +1219,40 @@ static void destroyLayerSurface(_GLFWwindow* window)
 
     window->wl.layer.surface = NULL;
     window->wl.layer.on = NULL;
+    window->wl.layer.lost = GLFW_FALSE;
+}
+
+// remakeLayerSurface docks a window that lost its layer surface again, on the
+// screen it asked for or on the compositor's choice. Called by the event loop
+// before and after it handles events, outside every handler: after, so that the
+// application draws no frame between one surface and the next, which would never
+// be shown or reported done; before, for a screen that came back while no
+// events were being handled.
+static void remakeLayerSurface(void)
+{
+    _GLFWwindow* window = _glfw.wl.layerWindow;
+    if (!window || !window->wl.layer.lost)
+        return;
+    if (!_glfw.monitorCount || window->wl.layer.tries >= LAYER_TRIES)
+        return;
+
+    window->wl.layer.tries++;
+
+    // While there was no screen the application may have drawn all the same,
+    // and a surface may not have a buffer when it is given a role
+    wl_surface_attach(window->wl.surface, NULL, 0, 0);
+    wl_surface_commit(window->wl.surface);
+    makeLayerSurface(window, findLayerOutput(window->wl.layer.output));
 }
 
 void _glfwLayerOutputConnectedWayland(_GLFWmonitor* monitor)
 {
     _GLFWwindow* window = _glfw.wl.layerWindow;
-    if (!window || !window->wl.layer.surface || !window->wl.layer.output[0])
+    if (!window)
+        return;
+
+    window->wl.layer.tries = 0;
+    if (!window->wl.layer.surface || !window->wl.layer.output[0])
         return;
     if (strcmp(monitor->name, window->wl.layer.output) != 0)
         return;
@@ -1222,7 +1260,7 @@ void _glfwLayerOutputConnectedWayland(_GLFWmonitor* monitor)
         return;
 
     dropLayerSurface(window);
-    makeLayerSurface(window, monitor->wl.output);
+    window->wl.layer.lost = GLFW_TRUE;
 }
 
 static GLFWbool createShellObjects(_GLFWwindow* window)
@@ -2894,17 +2932,23 @@ GLFWbool _glfwRawMouseMotionSupportedWayland(void)
 void _glfwPollEventsWayland(void)
 {
     double timeout = 0.0;
+    remakeLayerSurface();
     handleEvents(&timeout);
+    remakeLayerSurface();
 }
 
 void _glfwWaitEventsWayland(void)
 {
+    remakeLayerSurface();
     handleEvents(NULL);
+    remakeLayerSurface();
 }
 
 void _glfwWaitEventsTimeoutWayland(double timeout)
 {
+    remakeLayerSurface();
     handleEvents(&timeout);
+    remakeLayerSurface();
 }
 
 void _glfwPostEmptyEventWayland(void)
