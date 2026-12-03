@@ -10,12 +10,14 @@
 > and tagged `v3.4/glfw/v0.1.0-ushineko.N`:
 >
 > - **A window docked to a screen edge on Wayland.**
->   `GLFW_WAYLAND_LAYER_SHELL=EDGE:ZONE[:TOP[:OUTPUT]]`, set before the window
+>   `GLFW_WAYLAND_LAYER_SHELL=EDGE:ZONE[:GAP[:OUTPUT]]`, set before the window
 >   is made, makes the first window shown a `zwlr_layer_surface_v1` on the top
->   layer: anchored to the top corner of `left` or `right`, reserving `ZONE`
->   units down that edge of its screen for maximized windows to stay out of,
->   `TOP` units below the top of the area other surfaces leave, on the output
->   named `OUTPUT` (the compositor's choice when it is empty). It needs
+>   layer: anchored to the top corner of `left` or `right`, or the left corner
+>   of `top` or `bottom`, reserving `ZONE` units along that edge of its screen
+>   for maximized windows to stay out of, `GAP` units from the top (for
+>   `bottom`, the bottom) of the area other surfaces leave, on the output
+>   named `OUTPUT` (the compositor's choice when it is empty). A `ZONE` of
+>   `auto` is the window's own size across the edge and follows it. It needs
 >   layer-shell version 5. Without the variable, or on a compositor without
 >   layer-shell, nothing changes.
 

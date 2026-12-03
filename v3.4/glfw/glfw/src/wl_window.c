@@ -991,11 +991,18 @@ static GLFWbool createXdgShellObjects(_GLFWwindow* window)
 //////     ushineko: a window docked to a screen edge (layer shell)  //////
 //////////////////////////////////////////////////////////////////////////
 //
-// GLFW_WAYLAND_LAYER_SHELL=EDGE:ZONE[:TOP[:OUTPUT]] makes the first window
-// shown a zwlr_layer_surface_v1 on the top layer, anchored to the top corner
-// of EDGE (left or right), reserving ZONE surface units down that edge of
-// its screen, TOP units below the top of the area other surfaces leave, on
-// the output named OUTPUT (the compositor's choice when empty or absent).
+// GLFW_WAYLAND_LAYER_SHELL=EDGE:ZONE[:GAP[:OUTPUT]] makes the first window
+// shown a zwlr_layer_surface_v1 on the top layer, reserving ZONE surface units
+// along EDGE (left, right, top or bottom) of its screen, on the output named
+// OUTPUT (the compositor's choice when empty or absent).
+//
+// It is anchored to a corner of EDGE: the top one of left and right, the left
+// one of top and bottom. GAP is how far it stands from the top of the area
+// other surfaces leave, or from the bottom of it when EDGE is bottom.
+//
+// A ZONE of "auto" is the window's own size across EDGE, its width at the
+// left and right and its height at the top and bottom, and follows it when
+// the window is resized.
 //
 // The window stays a layer surface for its life. Hiding it unmaps it, which
 // gives its reservation back, as hiding any window takes it off the screen;
@@ -1013,6 +1020,10 @@ static GLFWbool readLayerRequest(_GLFWwindow* window)
         window->wl.layer.edge = ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
     else if (strncmp(request, "right:", 6) == 0)
         window->wl.layer.edge = ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
+    else if (strncmp(request, "top:", 4) == 0)
+        window->wl.layer.edge = ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP;
+    else if (strncmp(request, "bottom:", 7) == 0)
+        window->wl.layer.edge = ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
     else
     {
         _glfwInputError(GLFW_PLATFORM_ERROR,
@@ -1022,14 +1033,15 @@ static GLFWbool readLayerRequest(_GLFWwindow* window)
     }
 
     const char* field = strchr(request, ':') + 1;
+    window->wl.layer.follow = strncmp(field, "auto", 4) == 0;
     window->wl.layer.zone = _glfw_max(atoi(field), 0);
-    window->wl.layer.top = 0;
+    window->wl.layer.gap = 0;
     window->wl.layer.output[0] = '\0';
 
     field = strchr(field, ':');
     if (field)
     {
-        window->wl.layer.top = _glfw_max(atoi(field + 1), 0);
+        window->wl.layer.gap = _glfw_max(atoi(field + 1), 0);
         field = strchr(field + 1, ':');
         if (field)
         {
@@ -1058,6 +1070,26 @@ static struct wl_output* findLayerOutput(const char* name)
 
 static void makeLayerSurface(_GLFWwindow* window, struct wl_output* output);
 
+static GLFWbool layerAcross(_GLFWwindow* window)
+{
+    return window->wl.layer.edge == ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP ||
+           window->wl.layer.edge == ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
+}
+
+// setLayerSize asks for the window's size, and for the strip that goes with
+// it. Both take effect at the next commit, so the windows beside the strip
+// move in the same frame.
+static void setLayerSize(_GLFWwindow* window)
+{
+    int zone = window->wl.layer.zone;
+    if (window->wl.layer.follow)
+        zone = layerAcross(window) ? window->wl.height : window->wl.width;
+
+    zwlr_layer_surface_v1_set_size(window->wl.layer.surface,
+                                   window->wl.width, window->wl.height);
+    zwlr_layer_surface_v1_set_exclusive_zone(window->wl.layer.surface, zone);
+}
+
 static void layerSurfaceHandleConfigure(void* userData,
                                         struct zwlr_layer_surface_v1* surface,
                                         uint32_t serial,
@@ -1072,6 +1104,7 @@ static void layerSurfaceHandleConfigure(void* userData,
     const int h = height ? (int) height : window->wl.height;
     if (resizeWindow(window, w, h))
     {
+        setLayerSize(window);
         _glfwInputWindowSize(window, window->wl.width, window->wl.height);
         if (window->wl.visible)
             _glfwInputWindowDamage(window);
@@ -1131,16 +1164,18 @@ static void makeLayerSurface(_GLFWwindow* window, struct wl_output* output)
                                        &layerSurfaceListener,
                                        window);
     zwlr_layer_surface_v1_set_anchor(window->wl.layer.surface,
-                                     ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
-                                     window->wl.layer.edge);
-    zwlr_layer_surface_v1_set_size(window->wl.layer.surface,
-                                   window->wl.width, window->wl.height);
-    zwlr_layer_surface_v1_set_exclusive_zone(window->wl.layer.surface,
-                                             window->wl.layer.zone);
+                                     window->wl.layer.edge |
+                                     (layerAcross(window) ?
+                                      ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT :
+                                      ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP));
+    setLayerSize(window);
     zwlr_layer_surface_v1_set_exclusive_edge(window->wl.layer.surface,
                                              window->wl.layer.edge);
+    const GLFWbool bottom =
+        window->wl.layer.edge == ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
     zwlr_layer_surface_v1_set_margin(window->wl.layer.surface,
-                                     window->wl.layer.top, 0, 0, 0);
+                                     bottom ? 0 : window->wl.layer.gap, 0,
+                                     bottom ? window->wl.layer.gap : 0, 0);
     zwlr_layer_surface_v1_set_keyboard_interactivity(window->wl.layer.surface,
         ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
 
@@ -2483,11 +2518,7 @@ void _glfwSetWindowSizeWayland(_GLFWwindow* window, int width, int height)
         // ushineko: a docked window asks for its new size; the next frame
         // commits it
         if (window->wl.layer.surface)
-        {
-            zwlr_layer_surface_v1_set_size(window->wl.layer.surface,
-                                           window->wl.width,
-                                           window->wl.height);
-        }
+            setLayerSize(window);
 
         if (window->wl.libdecor.frame)
         {

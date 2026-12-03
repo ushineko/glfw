@@ -387,7 +387,8 @@ typedef struct _GLFWwindowWayland
         struct wl_output*       on;
         uint32_t                edge;
         int                     zone;
-        int                     top;
+        GLFWbool                follow;
+        int                     gap;
         char                    output[128];
     } layer;
 
