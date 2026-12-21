@@ -1825,6 +1825,12 @@ static void pointerHandleButton(void* userData,
     {
         _glfw.wl.serial = serial;
 
+        // A button code below BTN_LEFT (BTN_0 to BTN_9, which some mice
+        // send) would be a negative button, which _glfwInputMouseClick
+        // asserts against: drop it, as it drops those past the eighth.
+        if (button < BTN_LEFT)
+            return;
+
         _glfwInputMouseClick(window,
                              button - BTN_LEFT,
                              state == WL_POINTER_BUTTON_STATE_PRESSED,

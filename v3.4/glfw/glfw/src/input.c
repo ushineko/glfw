@@ -348,7 +348,9 @@ void _glfwInputMouseClick(_GLFWwindow* window, int button, int action, int mods)
 {
     assert(window != NULL);
     assert(button >= 0);
-    assert(button <= GLFW_MOUSE_BUTTON_LAST);
+    // No assertion that button <= GLFW_MOUSE_BUTTON_LAST: a mouse may have
+    // more buttons than GLFW numbers, and the check below drops them, as
+    // upstream GLFW does since 3.4. The assertion aborted the program.
     assert(action == GLFW_PRESS || action == GLFW_RELEASE);
     assert(mods == (mods & GLFW_MOD_MASK));
 

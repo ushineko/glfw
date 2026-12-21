@@ -6,7 +6,7 @@
 
 > **This is the ushineko fork**, used by [hayami](https://github.com/ushineko/hayami)
 > through a `replace` in its `go.mod`. It is `v3.4/glfw` at upstream's
-> `v3.4/glfw/v0.1.0-pre.2` with one change, on the branch `ushineko/fork-1`
+> `v3.4/glfw/v0.1.0-pre.2` with two changes, on the branch `ushineko/fork-1`
 > and tagged `v3.4/glfw/v0.1.0-ushineko.N`:
 >
 > - **A window docked to a screen edge on Wayland.**
@@ -20,6 +20,12 @@
 >   `auto` is the window's own size across the edge and follows it. It needs
 >   layer-shell version 5. Without the variable, or on a compositor without
 >   layer-shell, nothing changes.
+> - **A mouse button GLFW has no number for is dropped, not fatal.** GLFW
+>   3.4 asserted that a button was one of its eight before the check that
+>   drops the others, so a mouse with more buttons aborted the program when
+>   one was pressed over a window. The assertion is gone, as upstream has
+>   since removed it, and on Wayland a button code below `BTN_LEFT` is
+>   dropped too.
 
 ## Installation
 
